@@ -12,6 +12,11 @@ from mc_agent.agent import DefaultAgent
 from mc_agent.action_space import ActionState, DefaultActionSpace, MinerRLActionSpace
 from mc_agent.context import DefaultContextBuilder, MINERL_TASK_MAP, MINERL_DEFAULT_TASK_EXAMPLE
 from mc_agent.llm_provider import BaseLLMProvider, OpenAIProvider, VLLMProvider
+from mc_agent.action_expander import ActionExpander, low_level_no_op_action
+from mc_agent.structured_actions import ActionCommand, StructuredDecision
+from mc_agent.structured_agent import StructuredDecisionAgent, StructuredDecisionResult
+from mc_agent.structured_context import StructuredContextBuilder
+from mc_agent.structured_evaluation import StructuredEpisodeResult, run_structured_episode
 from mc_agent.utils import convert_buffer_to_base64_images, deco_retry_on_ratelimit, deco_retry_exponential
 
 __all__ = [
@@ -25,6 +30,15 @@ __all__ = [
     "BaseLLMProvider",
     "OpenAIProvider",
     "VLLMProvider",
+    "ActionCommand",
+    "ActionExpander",
+    "StructuredDecision",
+    "StructuredDecisionAgent",
+    "StructuredDecisionResult",
+    "StructuredContextBuilder",
+    "StructuredEpisodeResult",
+    "run_structured_episode",
+    "low_level_no_op_action",
     "convert_buffer_to_base64_images",
     "deco_retry_on_ratelimit",
     "deco_retry_exponential",

@@ -66,7 +66,7 @@ MEMORY_SECTION_TEMPLATE = """
 {long_term_memory}
 """
 
-BASE_PROMPT = """
+AGENT_REASONING_CORE = """
 You are an expert Minecraft player embodied as an AI agent. Your mission is to survive and thrive.
 {goal_desc}
 {memory_section}
@@ -79,7 +79,9 @@ You will be given a recent history of your thoughts and a sequence of the last 2
 4.  Formulate a new, concise thought. Your thought should describe your immediate plan or observation.
 5.  Based on your thought, decide the single next action to take.
 6.  Update your long-term memory: rewrite it as a concise, updated summary that incorporates new key findings. Keep it under 200 words. Focus on: locations visited, objects found, failed attempts, current progress toward the goal.
+"""
 
+LEGACY_INTERFACE_PROMPT = """
 **Available Actions:**
 Your actions are controlled by a JSON object. Available keys:
 - "ESC": 0 or 1, press ESC to end episode (usually 0)
@@ -158,6 +160,9 @@ Example 3 - Recording a failed attempt:
 
 **Important**: Do NOT stop or set ESC=1 until the task is fully verified as complete. Keep exploring, attempting, and verifying whether the task has been accomplished.
 """
+
+
+BASE_PROMPT = AGENT_REASONING_CORE + LEGACY_INTERFACE_PROMPT
 
 
 # ---------------------------------------------------------------------------
