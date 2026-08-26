@@ -26,6 +26,11 @@ def _outcome(action: dict, thought="thought", memory="memory", fallback=False):
         fallback=fallback,
         attempts=1,
         response_content="{}",
+        structured_generation={
+            "schema_version": 1,
+            "outcome": "fallback" if fallback else "success",
+            "attempts": [{"attempt_index": 1}],
+        },
     )
 
 
@@ -191,6 +196,11 @@ class StructuredEvaluationTests(unittest.TestCase):
         self.assertEqual(trace[0]["executed_env_step_start"], 1)
         self.assertEqual(trace[0]["executed_env_step_end"], 1)
         self.assertTrue(trace[0]["fallback"])
+        self.assertEqual(trace[0]["structured_generation"]["outcome"], "fallback")
+        self.assertEqual(
+            trace[0]["structured_generation"]["attempts"][0]["attempt_index"],
+            1,
+        )
         self.assertEqual(trace[0]["stop_reason"], "env_step_error")
         self.assertEqual(trace[1]["executed_env_step_start"], None)
         self.assertEqual(trace[1]["stop_reason"], "finish")

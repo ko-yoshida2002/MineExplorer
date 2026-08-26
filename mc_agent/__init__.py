@@ -11,7 +11,12 @@ Modules:
 from mc_agent.agent import DefaultAgent
 from mc_agent.action_space import ActionState, DefaultActionSpace, MinerRLActionSpace
 from mc_agent.context import DefaultContextBuilder, MINERL_TASK_MAP, MINERL_DEFAULT_TASK_EXAMPLE
-from mc_agent.llm_provider import BaseLLMProvider, OpenAIProvider, VLLMProvider
+from mc_agent.llm_provider import (
+    BaseLLMProvider,
+    OpenAIProvider,
+    ProviderChatResponse,
+    VLLMProvider,
+)
 from mc_agent.action_expander import ActionExpander, low_level_no_op_action
 from mc_agent.structured_actions import ActionCommand, StructuredDecision
 from mc_agent.structured_agent import StructuredDecisionAgent, StructuredDecisionResult
@@ -29,6 +34,7 @@ __all__ = [
     "MINERL_DEFAULT_TASK_EXAMPLE",
     "BaseLLMProvider",
     "OpenAIProvider",
+    "ProviderChatResponse",
     "VLLMProvider",
     "ActionCommand",
     "ActionExpander",

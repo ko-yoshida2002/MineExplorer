@@ -107,6 +107,7 @@ def run_structured_episode(
             "executed_env_step_end": None,
             "fallback": outcome.fallback,
             "llm_attempts": outcome.attempts,
+            "structured_generation": outcome.structured_generation,
             "stop_reason": "action_complete",
         }
 

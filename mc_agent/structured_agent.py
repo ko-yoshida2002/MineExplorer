@@ -2,14 +2,14 @@
 from __future__ import annotations
 
 import copy
-import json
+import time
 from dataclasses import dataclass
 from typing import Any, Sequence
 
 import numpy as np
 from loguru import logger
 
-from mc_agent.llm_provider import BaseLLMProvider
+from mc_agent.llm_provider import BaseLLMProvider, ProviderChatResponse
 from mc_agent.structured_actions import (
     ActionCommand,
     StructuredDecision,
@@ -17,6 +17,14 @@ from mc_agent.structured_actions import (
     structured_decision_response_format,
 )
 from mc_agent.structured_context import StructuredContextBuilder
+from mc_agent.structured_reliability import (
+    StructuredParseFailure,
+    attempt_record,
+    classify_provider_exception,
+    parse_structured_response,
+    schema_sha256,
+    serialize_response_content,
+)
 from mc_agent.utils import convert_buffer_to_base64_images
 
 
@@ -28,6 +36,7 @@ class StructuredDecisionResult:
     attempts: int
     response_content: str
     messages: list[dict[str, Any]] | None = None
+    structured_generation: dict[str, Any] | None = None
 
 
 class StructuredDecisionAgent:
@@ -63,11 +72,63 @@ class StructuredDecisionAgent:
         return_messages: bool = False,
         return_messages_with_pic: bool = False,
     ) -> StructuredDecisionResult:
+        return self._get_decision(
+            frame_buffer,
+            thought_history,
+            action_history,
+            frame_history,
+            long_term_memory=long_term_memory,
+            return_messages=return_messages,
+            return_messages_with_pic=return_messages_with_pic,
+            max_attempts=self.MAX_VALIDATION_ATTEMPTS,
+            provider_call_kwargs={},
+        )
+
+    def get_decision_once(
+        self,
+        frame_buffer: Sequence[np.ndarray],
+        thought_history: Sequence[str],
+        action_history: Sequence[dict[str, Any]],
+        frame_history: Sequence[dict[str, Any] | None],
+        long_term_memory: str = "",
+        timeout: int = 120,
+    ) -> StructuredDecisionResult:
+        """Run the production structured path with one logical provider call."""
+
+        return self._get_decision(
+            frame_buffer,
+            thought_history,
+            action_history,
+            frame_history,
+            long_term_memory=long_term_memory,
+            return_messages=False,
+            return_messages_with_pic=False,
+            max_attempts=1,
+            provider_call_kwargs={"timeout": timeout},
+        )
+
+    def _get_decision(
+        self,
+        frame_buffer: Sequence[np.ndarray],
+        thought_history: Sequence[str],
+        action_history: Sequence[dict[str, Any]],
+        frame_history: Sequence[dict[str, Any] | None],
+        *,
+        long_term_memory: str,
+        return_messages: bool,
+        return_messages_with_pic: bool,
+        max_attempts: int,
+        provider_call_kwargs: dict[str, Any],
+    ) -> StructuredDecisionResult:
         logger.info("Processing structured observation history...")
         base64_images = convert_buffer_to_base64_images(list(frame_buffer))
         if not base64_images:
             logger.error("No valid frames could be processed; using structured no-op fallback.")
-            return self._fallback_result(long_term_memory, attempts=0)
+            return self._fallback_result(
+                long_term_memory,
+                attempts=0,
+                attempt_records=[],
+            )
 
         content: list[dict[str, Any]] = [{
             "type": "text",
@@ -107,23 +168,44 @@ class StructuredDecisionAgent:
         save_messages = [{"role": "user", "content": save_content}]
         response_format = structured_decision_response_format()
         last_response = "{}"
+        attempt_records: list[dict[str, Any]] = []
+        response_schema_hash = schema_sha256(response_format)
 
-        for attempt in range(1, self.MAX_VALIDATION_ATTEMPTS + 1):
+        for attempt in range(1, max_attempts + 1):
+            started = time.perf_counter()
+            rich_response: ProviderChatResponse | None = None
             try:
-                response = self.provider.chat(
+                rich_response = self.provider.chat_with_metadata(
                     messages,
                     model=self.model,
                     response_format=response_format,
+                    **provider_call_kwargs,
                 )
-                last_response = response if isinstance(response, str) else json.dumps(response)
-                if isinstance(response, str):
-                    decision = StructuredDecision.model_validate_json(response)
-                else:
-                    decision = StructuredDecision.model_validate(response)
-                command = ActionCommand.from_decision(decision)
+                response = rich_response.content
+                last_response = serialize_response_content(response)
+                if response is None or (
+                    isinstance(response, str) and not response.strip()
+                ):
+                    raise StructuredParseFailure(
+                        stage="provider_response",
+                        kind="empty_response",
+                        original=ValueError("Provider returned empty response content"),
+                    )
+                decision, command, last_response = parse_structured_response(response)
+                attempt_records.append(attempt_record(
+                    attempt_index=attempt,
+                    outcome="success",
+                    model=self.model,
+                    endpoint=self.provider.api_base,
+                    schema_hash=response_schema_hash,
+                    latency_seconds=rich_response.latency_seconds,
+                    provider_response=rich_response,
+                ))
                 returned_messages = None
                 if return_messages:
-                    returned_messages = messages if return_messages_with_pic else save_messages
+                    returned_messages = (
+                        messages if return_messages_with_pic else save_messages
+                    )
                 return StructuredDecisionResult(
                     decision=decision,
                     command=command,
@@ -131,11 +213,49 @@ class StructuredDecisionAgent:
                     attempts=attempt,
                     response_content=last_response,
                     messages=returned_messages,
+                    structured_generation={
+                        "schema_version": 1,
+                        "outcome": "success",
+                        "attempts": attempt_records,
+                    },
                 )
             except Exception as error:
+                elapsed = time.perf_counter() - started
+                if isinstance(error, StructuredParseFailure):
+                    failure_stage = error.stage
+                    failure_kind = error.kind
+                    underlying_failure_kind = None
+                    if (
+                        rich_response is not None
+                        and rich_response.finish_reason == "length"
+                    ):
+                        underlying_failure_kind = failure_kind
+                        failure_stage = "provider_response"
+                        failure_kind = "finish_reason_length"
+                else:
+                    failure_stage = "provider_request"
+                    failure_kind = classify_provider_exception(error)
+                    underlying_failure_kind = None
+                attempt_records.append(attempt_record(
+                    attempt_index=attempt,
+                    outcome="failure",
+                    model=self.model,
+                    endpoint=self.provider.api_base,
+                    schema_hash=response_schema_hash,
+                    latency_seconds=(
+                        rich_response.latency_seconds
+                        if rich_response is not None
+                        else elapsed
+                    ),
+                    provider_response=rich_response,
+                    error=error,
+                    failure_stage=failure_stage,
+                    failure_kind=failure_kind,
+                    underlying_failure_kind=underlying_failure_kind,
+                ))
                 logger.warning(
                     "Structured response failed validation/call on attempt "
-                    f"{attempt}/{self.MAX_VALIDATION_ATTEMPTS}: {error}"
+                    f"{attempt}/{max_attempts}: {error}"
                 )
                 # Deliberately reuse the exact same messages. No retry feedback is added.
 
@@ -145,9 +265,10 @@ class StructuredDecisionAgent:
             returned_messages = messages if return_messages_with_pic else save_messages
         return self._fallback_result(
             long_term_memory,
-            attempts=self.MAX_VALIDATION_ATTEMPTS,
+            attempts=max_attempts,
             response_content=last_response,
             messages=returned_messages,
+            attempt_records=attempt_records,
         )
 
     @staticmethod
@@ -166,6 +287,7 @@ class StructuredDecisionAgent:
         attempts: int,
         response_content: str = "{}",
         messages: list[dict[str, Any]] | None = None,
+        attempt_records: list[dict[str, Any]] | None = None,
     ) -> StructuredDecisionResult:
         decision = fallback_no_op_decision(long_term_memory)
         return StructuredDecisionResult(
@@ -175,4 +297,9 @@ class StructuredDecisionAgent:
             attempts=attempts,
             response_content=response_content,
             messages=messages,
+            structured_generation={
+                "schema_version": 1,
+                "outcome": "fallback",
+                "attempts": list(attempt_records or []),
+            },
         )
